@@ -1,0 +1,6 @@
+{
+  "name": "Kalkulator Pajak Pembelian Barang & Jasa",
+  "description": "Kalkulator pajak pembelian barang (PPN & PPh Pasal 22) dan jasa (PPN & PPh Pasal 23) berdasarkan nilai dibayarkan atau harga bruto.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
