@@ -1,0 +1,133 @@
+{
+  "entities": {
+    "TaxCalculation": {
+      "title": "TaxCalculation",
+      "description": "Saved Indonesian procurement tax calculation record for goods (PPh 22) or services (PPh 23).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the authenticated user who owns this tax calculation."
+        },
+        "itemName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional label or item description for the transaction."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["barang", "jasa"],
+          "description": "Transaction type: goods (barang) or services (jasa)."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["netto", "bruto"],
+          "description": "Calculation basis: net paid amount or gross price including VAT."
+        },
+        "grossUpMethod": {
+          "type": "string",
+          "enum": ["exact", "standard"],
+          "description": "Gross-up formula used when mode is netto."
+        },
+        "roundingMode": {
+          "type": "string",
+          "enum": ["excel", "per_row"],
+          "description": "Rounding strategy for VAT and gross totals."
+        },
+        "decimalPlaces": {
+          "type": "number",
+          "enum": [0, 2],
+          "description": "Numeric decimal precision (0 or 2)."
+        },
+        "inputAmount": {
+          "type": "number",
+          "description": "Original numeric input amount in IDR."
+        },
+        "ppnRate": {
+          "type": "number",
+          "description": "VAT percentage rate."
+        },
+        "pphRate": {
+          "type": "number",
+          "description": "Income tax percentage rate."
+        },
+        "hargaIncludePpn": {
+          "type": "number",
+          "description": "Gross price including VAT."
+        },
+        "dpp": {
+          "type": "number",
+          "description": "Tax base (Dasar Pengenaan Pajak)."
+        },
+        "ppn": {
+          "type": "number",
+          "description": "Calculated VAT amount."
+        },
+        "pph": {
+          "type": "number",
+          "description": "Calculated withholding income tax amount."
+        },
+        "nilaiDibayarTarget": {
+          "type": "number",
+          "description": "Target net paid amount."
+        },
+        "nilaiDibayarAktual": {
+          "type": "number",
+          "description": "Verified net paid amount (DPP - PPh)."
+        },
+        "selisihPembulatan": {
+          "type": "number",
+          "description": "Difference between target and actual net amount."
+        },
+        "pphLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Formatted PPh article and rate label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "itemName",
+        "kind",
+        "mode",
+        "grossUpMethod",
+        "roundingMode",
+        "decimalPlaces",
+        "inputAmount",
+        "ppnRate",
+        "pphRate",
+        "hargaIncludePpn",
+        "dpp",
+        "ppn",
+        "pph",
+        "nilaiDibayarTarget",
+        "nilaiDibayarAktual",
+        "selisihPembulatan",
+        "pphLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/calculations/{calculationId}": {
+      "schema": {
+        "$ref": "#/entities/TaxCalculation"
+      },
+      "description": "User-owned procurement tax calculation history records."
+    }
+  }
+}

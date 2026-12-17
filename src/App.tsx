@@ -1,8 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { CalculatorWorkspace } from './components/CalculatorWorkspace';
 import { FormulaReference } from './components/FormulaReference';
 import { HistoryLedger } from './components/HistoryLedger';
 import { ScenarioMatrix } from './components/ScenarioMatrix';
+import { activeFirebaseProjectId, auth, googleProvider } from './firebase';
+import {
+  clearUserCalculationsFromCloud,
+  deleteCalculationFromCloud,
+  saveCalculationToCloud,
+  subscribeUserCalculations,
+  uploadLocalCalculationsToCloud,
+} from './services/calculationService';
 import type {
   CalculationMode,
   SavedCalculation,
@@ -36,7 +45,13 @@ export default function App() {
   const [itemName, setItemName] = useState<string>('');
   const [toast, setToast] = useState<string | null>(null);
 
-  const [history, setHistory] = useState<SavedCalculation[]>(() => {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [cloudHistory, setCloudHistory] = useState<SavedCalculation[]>([]);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudError, setCloudError] = useState<Error | null>(null);
+
+  const [localHistory, setLocalHistory] = useState<SavedCalculation[]>(() => {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (!raw) return [];
@@ -47,21 +62,80 @@ export default function App() {
     }
   });
 
+  if (cloudError) {
+    throw cloudError;
+  }
+
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(history));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(localHistory));
     } catch {
       // Abaikan jika penyimpanan lokal penuh
     }
-  }, [history]);
+  }, [localHistory]);
 
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setCloudHistory([]);
+        setCloudLoading(false);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const uid = user?.uid ?? null;
+
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    setCloudLoading(true);
+    const unsubscribe = subscribeUserCalculations(
+      uid,
+      (items) => {
+        setCloudHistory(items);
+        setCloudLoading(false);
+      },
+      (err) => {
+        setCloudLoading(false);
+        setCloudError(err);
+      }
+    );
+    return unsubscribe;
+  }, [authReady, uid]);
+
+  const activeHistory = uid ? cloudHistory : localHistory;
   const breakdown = useMemo(() => calculateTax(config), [config]);
 
   const notify = (message: string) => {
     setToast(message);
     window.setTimeout(() => {
       setToast((current) => (current === message ? null : current));
-    }, 2400);
+    }, 2600);
+  };
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      notify('Berhasil masuk dengan Google. Riwayat terhubung ke Firebase.');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Gagal masuk dengan Google.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        notify('Domain belum diizinkan di Firebase Authentication (Authorized domains).');
+      } else if (!msg.includes('auth/popup-closed-by-user')) {
+        notify('Proses login Google dibatalkan atau gagal.');
+      }
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      notify('Anda telah keluar dari akun Google.');
+    } catch {
+      notify('Gagal keluar dari akun.');
+    }
   };
 
   const handleKindChange = (kind: TransactionKind) => {
@@ -110,26 +184,66 @@ export default function App() {
     setActiveTab('kalkulator');
   };
 
-  const handleSaveToHistory = () => {
+  const handleSaveToHistory = async () => {
     if (breakdown.inputAmount <= 0) return;
+
+    if (uid) {
+      try {
+        await saveCalculationToCloud(uid, itemName, breakdown);
+        notify('Perhitungan berhasil disimpan ke Firebase Firestore.');
+      } catch (err) {
+        setCloudError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
+
     const entry: SavedCalculation = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       createdAt: new Date().toISOString(),
       itemName: itemName.trim(),
       breakdown,
     };
-    setHistory((prev) => [entry, ...prev]);
-    notify('Perhitungan berhasil disimpan ke riwayat.');
+    setLocalHistory((prev) => [entry, ...prev]);
+    notify('Tersimpan di peramban. Masuk Google untuk sinkronisasi ke Firebase.');
   };
 
-  const handleDeleteEntry = (id: string) => {
-    setHistory((prev) => prev.filter((item) => item.id !== id));
+  const handleUploadLocalToCloud = async () => {
+    if (!uid || localHistory.length === 0) return;
+    try {
+      const count = await uploadLocalCalculationsToCloud(uid, localHistory);
+      setLocalHistory([]);
+      notify(`${count} riwayat lokal berhasil diunggah ke Firebase.`);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  const handleDeleteEntry = async (id: string) => {
+    if (uid) {
+      try {
+        await deleteCalculationFromCloud(id);
+        notify('Baris transaksi dihapus dari Firebase.');
+      } catch (err) {
+        setCloudError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
+    setLocalHistory((prev) => prev.filter((item) => item.id !== id));
     notify('Baris transaksi dihapus.');
   };
 
-  const handleClearAll = () => {
-    setHistory([]);
-    notify('Seluruh riwayat perhitungan telah dikosongkan.');
+  const handleClearAll = async () => {
+    if (uid) {
+      try {
+        await clearUserCalculationsFromCloud(cloudHistory.map((item) => item.id));
+        notify('Seluruh riwayat cloud telah dikosongkan.');
+      } catch (err) {
+        setCloudError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
+    setLocalHistory([]);
+    notify('Seluruh riwayat lokal telah dikosongkan.');
   };
 
   const handleLoadHistoryEntry = (loadedConfig: TaxConfig, loadedName: string) => {
@@ -148,7 +262,7 @@ export default function App() {
   const navItems: Array<{ id: ActiveTab; label: string }> = [
     { id: 'kalkulator', label: 'Kalkulator' },
     { id: 'matriks', label: 'Matriks 4 Contoh' },
-    { id: 'riwayat', label: `Riwayat (${history.length})` },
+    { id: 'riwayat', label: `Riwayat (${activeHistory.length})` },
     { id: 'rumus', label: 'Rumus Pajak' },
   ];
 
@@ -189,22 +303,23 @@ export default function App() {
           </nav>
 
           <div className="shrink-0">
-            {activeTab === 'kalkulator' ? (
+            {user ? (
               <button
                 type="button"
-                onClick={handleSaveToHistory}
-                disabled={breakdown.inputAmount <= 0}
-                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={handleSignOut}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title={`Masuk sebagai ${user.email || user.displayName || 'Pengguna'}`}
               >
-                Simpan Hitungan
+                Keluar ({(user.displayName || user.email || 'Akun').split(' ')[0]})
               </button>
             ) : (
               <button
                 type="button"
-                onClick={() => setActiveTab('kalkulator')}
-                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={handleSignIn}
+                disabled={!authReady}
+                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Buka Kalkulator
+                Masuk Google
               </button>
             )}
           </div>
@@ -243,6 +358,17 @@ export default function App() {
               Hitung otomatis Harga Bruto, Dasar Pengenaan Pajak (DPP), PPN 11%, PPh Pasal 22 (1,5%) untuk barang, dan PPh Pasal 23 (2%) untuk jasa.
             </p>
           </div>
+          <div className="text-xs text-slate-500">
+            {user ? (
+              <span>
+                Firebase Cloud Aktif · {user.email}
+              </span>
+            ) : (
+              <span>
+                Mode Lokal · Proyek Firebase {activeFirebaseProjectId} siap sinkron
+              </span>
+            )}
+          </div>
         </div>
 
         {activeTab === 'kalkulator' && (
@@ -276,7 +402,14 @@ export default function App() {
 
         {activeTab === 'riwayat' && (
           <HistoryLedger
-            entries={history}
+            entries={activeHistory}
+            isSignedIn={Boolean(user)}
+            userEmail={user?.email ?? null}
+            cloudLoading={cloudLoading}
+            localPendingCount={localHistory.length}
+            firebaseProjectId={activeFirebaseProjectId}
+            onSignIn={handleSignIn}
+            onUploadLocalToCloud={handleUploadLocalToCloud}
             onDeleteEntry={handleDeleteEntry}
             onClearAll={handleClearAll}
             onLoadEntry={handleLoadHistoryEntry}
@@ -291,7 +424,7 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white no-print">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
           <span>Kalkulator Pajak Pembelian Barang &amp; Jasa</span>
-          <span>PPN 11% · PPh Pasal 22 (1,5%) · PPh Pasal 23 (2%)</span>
+          <span>PPN 11% · PPh Pasal 22 (1,5%) · PPh Pasal 23 (2%) · Firebase ({activeFirebaseProjectId})</span>
         </div>
       </footer>
 
